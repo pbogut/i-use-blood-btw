@@ -1,7 +1,9 @@
 BLOOD ?= blood
 PREFIX ?= $(HOME)/.local
-TOOLS = git-new git-clone-bare
+TOOLS = git-new git-clone-bare nvru nvim-lsp-log
 
+# Blood synchronizes the workspace store at the start of each build.
+.NOTPARALLEL:
 .PHONY: all test check install clean $(TOOLS)
 all: $(TOOLS)
 

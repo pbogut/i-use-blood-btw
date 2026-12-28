@@ -1,0 +1,82 @@
+namespace tools.nvim_lsp_log
+
+/// Print Neovim LSP messages and follow new entries.
+@derive(cli.Command)
+@cli.Command(name: "nvim-lsp-log")
+priv struct Options {
+    /// Only print servers whose name contains this string.
+    server: Option<str>,
+    /// Read a specific log file.
+    log_file: Option<str>,
+}
+
+priv fn unquote(field: str) -> str {
+    if field.len() < 2 { return "" }
+    if !(field.starts_with("\"") && field.ends_with("\"")) &&
+        !(field.starts_with("'") && field.ends_with("'")) { return "" }
+    field[1..field.len() - 1].clone()
+}
+
+priv fn message(line: str, selected: Option<str>) -> str {
+    let fields = line.split("\t")
+    if fields.len() < 5 || !fields[0].starts_with("[") { return "" }
+    let server = unquote(fields[2])
+    let text = unquote(fields[4]).replace("\\n", "\n").replace("\\t", "\t")
+    if selected is .Some(filter) {
+        return if server.contains(filter) { text } else { "" }
+    }
+    "$server: $text"
+}
+
+priv fn print_lines(mut pending: std.bytes.Bytes, server: Option<str>, initial: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let end = if initial { pending.len() } else {
+        (std.bytes.rfind_byte(pending, 10) ?? return) + 1
+    }
+    let chunk = std.text.from_utf8_slice(pending.view_of()[..end])?
+    for line in chunk.lines() {
+        std.sys.Stdio.write_out(message(line, server))?
+    }
+    pending.consume(end)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let home = std.sys.Env.var("HOME") ?? "."
+    let path = opts.log_file ?? "$home/.local/state/nvim/lsp.log"
+    let watch = std.sys.pal_watch_linux_open()?
+    defer std.sys.pal_watch_linux_close(watch.ifd, watch.ep)
+    // Install IN_MODIFY before reading to avoid losing writes during startup.
+    if std.sys.pal_watch_linux_add_watch(watch.ifd, path, 0x02) < 0 {
+        std.sys.Stdio.eprintln("Cannot watch $path")
+        return 1
+    }
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close(move file) ?? ()
+    let pending = std.bytes.Bytes.new()
+    let pos = std.sys.Fs.read_at(file, 0, std.sys.Fs.size(file)?, mut pending)?
+    print_lines(mut pending, opts.server, true)?
+    let events = [0u8; 4096]
+    loop {
+        if !std.sys.pal_watch_linux_wait(watch.ep, -1)? { continue }
+        if std.sys.pal_watch_linux_read(watch.ifd, mut events) <= 0 { continue }
+        let size = std.sys.Fs.size(file)?
+        if size < pos {
+            pos = 0
+            pending.clear()
+        }
+        pos += std.sys.Fs.read_at(file, pos, size - pos, mut pending)?
+        print_lines(mut pending, opts.server, false)?
+    }
+}
+
+test "filter by server and unescape line breaks and tabs" {
+    let line = "[ERROR][time] rpc.lua:1\t\"rpc\"\t\"pyright\"\t\"stderr\"\t\"a\\tb\\n\""
+    assert message(line, .None) == "pyright: a\tb\n"
+    assert message(line, .Some("right")) == "a\tb\n"
+    assert message(line, .Some("clangd")) == ""
+    assert message("[START][time] new log", .None) == ""
+    assert unquote("\"a\\\"\"") == "a\\\""
+    assert unquote("'file \"main\"'") == "file \"main\""
+}

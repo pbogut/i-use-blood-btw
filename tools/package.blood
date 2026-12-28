@@ -1,1 +1,1 @@
-Package { name: "tools" }
+Package { name: "tools", deps: [Dep { name: "msgpack", source: .Blood }] }
