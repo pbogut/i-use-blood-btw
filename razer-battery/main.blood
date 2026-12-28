@@ -1,0 +1,76 @@
+namespace battery
+
+@repr(transparent)
+@derive(Copy)
+priv struct Device { priv raw: u64 }
+
+priv extern service Hid {
+    fn open(path: std.ffi.CStr) -> Option<Device> = "hid_open_path";
+    fn send(device: Device, data: [u8]) -> i32 = "hid_send_feature_report";
+    fn receive(device: Device, mut data: [u8]) -> i32 = "hid_get_feature_report";
+    fn close(device: Device) = "hid_close";
+}
+
+priv fn receiver() -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/sys/class/hidraw") ?? return .None
+    for entry in entries {
+        let base = "/sys/class/hidraw/${entry.name}/device"
+        let uevent = std.sys.Fs.read_text("$base/uevent") ?? continue
+        if !uevent.contains("HID_ID=0003:00001532:000000B4\n") { continue }
+        let interface = std.sys.Fs.read_text("$base/../bInterfaceNumber") ?? continue
+        if interface.trim() == "00" { return .Some("/dev/${entry.name}") }
+    }
+    .None
+}
+
+priv fn read(device: Device) -> Reading needs { Hid, std.sys.Clock } {
+    if Hid.send(device, request()) != 91 { return .Error("Failed to send battery request") }
+    std.sys.Clock.sleep(std.time.millis(32))
+    let deadline = std.sys.Clock.now() + 600_000_000
+    loop {
+        let reply = [0u8; 91]
+        let count = Hid.receive(device, mut reply)
+        if count < 0 { return .Error("Failed to read battery report") }
+        if count != 91 { return .Error("Incomplete battery report") }
+        let reading = decode(reply)
+        if reading != .Busy { return reading }
+        if std.sys.Clock.now() >= deadline { return .Busy }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
+priv fn query() -> Reading needs { std.sys.Fs, std.sys.Clock, Hid } {
+    let .Some(path) = receiver() else { return .Error("Naga V2 HyperSpeed USB receiver not found") }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? return .Error("Invalid device path")
+        let .Some(device) = Hid.open(name) else { return .Error("Cannot open $path") }
+        defer Hid.close(device)
+        read(device)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let reading = provide { Hid } { query() }
+    match reading {
+        .Percent(n) => { std.sys.Stdio.write_out("$n%\n")?; 0 },
+        .Asleep => {
+            std.sys.Stdio.eprintln("razer-battery: No reply from mouse; move it to wake it and try again")
+            2
+        },
+        .Error(message) => { std.sys.Stdio.eprintln("razer-battery: $message"); 1 },
+        .Busy => { std.sys.Stdio.eprintln("razer-battery: Receiver stayed busy"); 1 },
+    }
+}
+
+test "only select interface zero of the Naga receiver" {
+    provide { std.sys.MemFs } {
+        assert receiver().is_none()
+        let base = "/sys/class/hidraw/hidraw5"
+        std.sys.Fs.make_dir_all("$base/device")?
+        std.sys.write_text("$base/device/uevent", "HID_ID=0003:00001532:000000B4\n")?
+        std.sys.write_text("$base/bInterfaceNumber", "01\n")?
+        assert receiver().is_none()
+        std.sys.write_text("$base/bInterfaceNumber", "00\n")?
+        assert receiver() == .Some("/dev/hidraw5")
+    }
+}

@@ -1,0 +1,60 @@
+namespace battery
+
+priv const TRANSACTION: u8 = 0x1f
+
+// HID report ID zero precedes the 90-byte Razer feature report.
+priv fn request() -> [u8; 91] {
+    let data = [0u8; 91]
+    data[2] = TRANSACTION
+    data[6] = 2
+    data[7] = 0x07
+    data[8] = 0x80
+    data[89] = data[6] ^ data[7] ^ data[8]
+    data
+}
+
+@derive(Eq)
+priv enum Reading {
+    Busy,
+    Percent(u16),
+    Asleep,
+    Error(str),
+}
+
+priv fn decode(data: [u8; 91]) -> Reading {
+    match data[1] {
+        1 => .Busy,
+        2 => {
+            if data[2] != TRANSACTION || data[6] != 2 || data[7] != 0x07 || data[8] != 0x80 {
+                return .Error("Receiver replied to a different command")
+            }
+            .Percent((data[10].to_u16() * 100 + 127) / 255)
+        },
+        4 => .Asleep,
+        _ => .Error("Battery query failed with status 0x${std.enc.hex_str(data[1..2])}"),
+    }
+}
+
+test "battery request and percentage rounding" {
+    let data = request()
+    assert data[0] == 0 && data[2] == 0x1f && data[89] == 0x85
+    data[1] = 2
+    assert decode(data) == .Percent(0)
+    data[10] = 128
+    assert decode(data) == .Percent(50)
+    data[10] = 255
+    assert decode(data) == .Percent(100)
+}
+
+test "distinguish busy, sleeping, unknown and mismatched responses" {
+    let data = request()
+    data[1] = 1
+    assert decode(data) == .Busy
+    data[1] = 4
+    assert decode(data) == .Asleep
+    data[1] = 3
+    assert decode(data) == .Error("Battery query failed with status 0x03")
+    data[1] = 2
+    data[2] = 0
+    assert decode(data) == .Error("Receiver replied to a different command")
+}

@@ -5,8 +5,9 @@ Linux command-line tools ported from [i-use-rust-btw](https://github.com/pbogut/
 ## Build and test
 
 Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
-Clang 16 or newer and GNU Make. The first build fetches Blood's MessagePack
-package at the revision in `package.lock`.
+Clang 16 or newer and GNU Make. Building `razer-battery` also requires the
+HIDAPI hidraw library (`hidapi` on Arch, `libhidapi-dev` on Debian). The
+first build fetches Blood's MessagePack package at the revision in `package.lock`.
 
 ```sh
 make                    # build the commands in bin/
@@ -75,6 +76,17 @@ a sign for relative changes. Use `--window-width=-20` for a negative value.
 Run `niri-layout-czar` once per Niri session. It watches for changes to the
 number of tiled windows, maximizes a lone tile, and unmaximizes it when a
 second tile arrives. It ignores floating windows when counting tiles.
+
+## Razer battery
+
+`razer-battery` reads the battery level of a Razer Naga V2 HyperSpeed through
+USB receiver `1532:00b4`. Your user needs access to its `/dev/hidraw` node.
+The [Razer Control udev rule](https://github.com/voidrlm/razer-control/blob/main/70-razer-control.rules)
+works for this receiver. Replug it after installing the rule.
+
+The command prints a percentage and exits 0 on success. Exit 2 means the
+receiver timed out waiting for the mouse. Move it to wake it up. Other errors
+exit 1. Diagnostics go to stderr.
 
 ## License
 

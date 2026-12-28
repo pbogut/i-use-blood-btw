@@ -1,0 +1,8 @@
+Package {
+    name: "battery"
+    entry: "battery.main"
+    ffi: Ffi {
+        symbols: ["hid_open_path", "hid_send_feature_report", "hid_get_feature_report", "hid_close"]
+        linux: Link { libs: ["hidapi-hidraw"] }
+    }
+}
