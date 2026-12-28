@@ -47,7 +47,7 @@ priv fn update(mut pending: Pending, event: str) -> Option<Props> {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Stdio }
     fails { std.sys.IoError } {
-    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let fd = tools.hypr.connect(".socket2.sock")?
     defer std.sys.Net.close_quiet(move fd)
     let buffer = std.bytes.Bytes.new()

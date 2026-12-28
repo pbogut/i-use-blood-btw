@@ -42,7 +42,7 @@ priv fn print_lines(mut pending: std.bytes.Bytes, server: Option<str>, initial: 
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
-    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let home = std.sys.Env.var("HOME") ?? "."
     let path = opts.log_file ?? "$home/.local/state/nvim/lsp.log"
     let watch = std.sys.pal_watch_linux_open()?
@@ -79,4 +79,8 @@ test "filter by server and unescape line breaks and tabs" {
     assert message("[START][time] new log", .None) == ""
     assert unquote("\"a\\\"\"") == "a\\\""
     assert unquote("'file \"main\"'") == "file \"main\""
+}
+
+test "a flag cannot replace a log file" {
+    assert (try tools.args.parse<Options>(["--log-file", "--help"])) is .Err(e) && e.code == 2
 }

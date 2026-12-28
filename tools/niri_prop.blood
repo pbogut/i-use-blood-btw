@@ -49,7 +49,7 @@ priv fn event_window(text: str) -> Option<tools.niri.Window>
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
     fails { std.sys.IoError } {
-    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     if tools.niri.focused() is .Some(w) { display(w, opts)? }
     if !opts.listen { return 0 }
 
@@ -61,4 +61,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdi
         if (event_window(text) ?? .None) is .Some(w) { display(w, opts)? }
     }
     0
+}
+
+test "reject repeated flags even in clusters or mixed spellings" {
+    assert (try tools.args.parse<Options>(["-tt"])) is .Err(e) && e.code == 2
+    assert (try tools.args.parse<Options>(["-ti", "--title"])) is .Err(e) && e.code == 2
+    assert tools.args.parse<Options>(["-ti"])?.title
 }

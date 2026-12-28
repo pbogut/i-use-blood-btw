@@ -29,23 +29,6 @@ priv fn size(value: str) -> Option<str> {
     .Some("{\"${op}Fixed\":$n}")
 }
 
-// Clap refuses another flag in place of a value. A negative width can be
-// attached with '=' so the parser knows it belongs to the preceding option.
-priv fn missing_value(args: [str]) -> Option<str> {
-    for i in 0..args.len() {
-        match args[i] {
-            "--" => break,
-            "-o" | "--output" | "-w" | "--window-width" | "-c" | "--column-width" => {
-                if i + 1 == args.len() || (args[i + 1].starts_with("-") && args[i + 1] != "-") {
-                    return .Some(args[i].clone())
-                }
-            },
-            _ => {},
-        }
-    }
-    .None
-}
-
 priv fn ensure_workspace(opts: Options, name: str) -> Option<u64>
     needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad } {
@@ -71,17 +54,7 @@ priv fn ensure_workspace(opts: Options, name: str) -> Option<u64>
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad } {
-    let raw = std.os.args()
-    if missing_value(raw) is .Some(flag) {
-        std.sys.Stdio.eprintln("A value is required for $flag")
-        return 2
-    }
-    let args = raw.map { a =>
-        if a.starts_with("-c=") || a.starts_with("-w=") || a.starts_with("-o=") {
-            "${a[..2]}${a[3..]}"
-        } else { a.clone() }
-    }
-    let opts = cli.parse<Options>(args) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let column = opts.column_width.clone().map { move v => size(v) ?? "" }
     let window = opts.window_width.clone().map { move v => size(v) ?? "" }
     if column == .Some("") || window == .Some("") {
@@ -116,7 +89,10 @@ test "absolute and relative sizes" {
     assert size("++10").is_none()
 }
 
-test "reject missing output before moving a window" {
-    assert missing_value(["move", "dev", "-o", "--column-width=50%"]) == .Some("-o")
-    assert missing_value(["move", "dev", "-o", "DP-1", "--window-width=-20"]).is_none()
+test "reject missing output and preserve empty short values" {
+    assert (try tools.args.parse<Options>(["move", "dev", "-o", "--column-width=50%"])) is .Err(e) && e.code == 2
+    assert (try tools.args.parse<Options>(["move", "dev", "-o=", "--help"])) is .Err(e) && e.code == 0
+    assert (try tools.args.parse<Options>(["move", "dev", "-w=", "-10"])) is .Err(e) && e.code == 2
+    let opts = tools.args.parse<Options>(["move", "dev", "-o=DP-1", "-w=-20"])?
+    assert opts.output == .Some("DP-1") && opts.window_width == .Some("-20")
 }

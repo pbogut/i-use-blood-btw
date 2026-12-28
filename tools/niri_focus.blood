@@ -96,7 +96,7 @@ priv fn focus(mut opts: Options) -> u8 needs { std.sys.Env, std.sys.Process, std
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net,
     std.sys.Unix, std.sys.Poll, std.sys.Clock } {
-    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     focus(mut opts) catch {
         std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("niri-focus: $path"); 1 },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("niri-focus: invalid response"); 1 },

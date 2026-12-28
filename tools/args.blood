@@ -1,0 +1,45 @@
+namespace tools.args
+
+priv fn usage(spec: cli.Spec, move error: cli.ParseError) -> cli.Usage {
+    let message = cli.render_error(spec, error, .Clap)
+    cli.Usage { message, usage: cli.usage(spec, cli.ROOT_CMD), code: 2, kind: .Error(error) }
+}
+
+// Keep Clap's handling of "-c=value" (including the empty value) and
+// reject missing values before the generated parser consumes the next flag.
+pub fn parse<T: cli.Command>(move args: Vec<str>) -> T fails { cli.Usage } {
+    let spec = cli.describe<T>("")
+    for i in 0..args.len() {
+        let word = args[i]
+        if word == "--" || word == "--help" || word == "-h" { break }
+        if !word.starts_with("-") { continue }
+        if word.len() >= 3 && word.byte(2) == '=' && !word.starts_with("--") {
+            let short = word[..2]
+            if spec.find_option(cli.ROOT_CMD, short) is .Some(id) && cli.next_value_words_bytes(spec, short) == 1 {
+                let field = spec.field(id).to_owned()
+                let name = field.replace("_", "-")
+                args[i] = "--$name=${word[3..]}"
+                continue
+            }
+        }
+        if cli.next_value_words_bytes(spec, word) == 1 && i + 1 < args.len() &&
+            args[i + 1].starts_with("-") && args[i + 1] != "-" {
+            fail usage(spec, .MissingValue {
+                cmd: cli.ROOT_CMD, arg: spec.find_option(cli.ROOT_CMD, word), flag: word.clone(),
+            })
+        }
+    }
+
+    let matches = cli.matches(move spec, args)?
+    // Blood allows repeated boolean flags. Count by ID so -tt and -t --title
+    // are both rejected, while repeated options like nvru -c remain valid.
+    let flags: Set<cli.ArgId> = Set.new()
+    for hit in matches.hits {
+        if hit.text.is_none() && !flags.insert(hit.arg) {
+            let field = matches.spec.field(hit.arg).to_owned()
+            let name = field.replace("_", "-")
+            fail usage(matches.spec, .Duplicate { cmd: cli.ROOT_CMD, arg: hit.arg, flag: "--$name" })
+        }
+    }
+    cli.Command.decode<T>(matches, cli.ROOT_CMD)?
+}

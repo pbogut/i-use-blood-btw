@@ -38,11 +38,16 @@ test "Neovim fallback retains direction and navigation flags" {
     let cases: Vec<Vec<str>> = [["down"], ["down", "--switch-workspace"], ["--switch-monitor", "left"],
         ["up", "--switch-monitor", "--switch-workspace"]]
     for args in cases {
-        let opts = cli.parse<Options>(args)?
+        let opts = tools.args.parse<Options>(args.clone())?
         opts.skip_nvim = true
         let pos: u64 = if args[0].starts_with("--") { 1 } else { 0 }
         assert opts.direction == args[pos]
         assert opts.switch_monitor == args.contains("--switch-monitor")
         assert opts.switch_workspace == args.contains("--switch-workspace")
     }
+}
+
+test "reject repeated switching flags before contacting the compositor" {
+    let repeated = try tools.args.parse<Options>(["left", "--switch-monitor", "--switch-monitor"])
+    assert repeated is .Err(e) && e.code == 2
 }

@@ -40,7 +40,8 @@ nvim-lsp-log --server clangd
 `nvru` uses `--servername`, then `--server-id`, then `$NVIM`. It sends each
 command over the same MessagePack RPC connection. `nvim-lsp-log` prints existing
 messages and follows writes to `~/.local/state/nvim/lsp.log` or `--log-file PATH`.
-`--server` matches part of a server name and omits the server prefix.
+`--server` matches part of a server name and omits the server prefix. Restart
+the command if another program replaces the log file.
 
 ## Hyprland and Niri
 

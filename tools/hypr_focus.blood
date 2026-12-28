@@ -70,7 +70,7 @@ priv fn dispatcher(d: tools.focus.Direction, opts: Options) -> str {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net,
     std.sys.Unix, std.sys.Poll, std.sys.Clock } {
-    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let .Some(d) = tools.focus.direction(opts.direction) else {
         std.sys.Stdio.eprintln("Expected left, right, up or down")
         return 2

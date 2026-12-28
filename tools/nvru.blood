@@ -19,16 +19,9 @@ priv fn server(opts: Options) -> Option<str> needs { std.sys.Env } {
     std.sys.Env.var("NVIM")
 }
 
-priv fn parse(args: Vec<str>) -> Options fails { cli.Usage } {
-    let normalized = args.map { arg =>
-        if arg.starts_with("-c=") { "--command=${arg[3..]}" } else { arg.clone() }
-    }
-    cli.parse<Options>(normalized)?
-}
-
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Stdio, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, msgpack.Error } {
-    let opts = parse(std.os.args()) catch { usage => return cli.report(usage) }
+    let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let .Some(path) = server(opts) else {
         if (try cli.parse<Options>(["--help"])) is .Err(usage) { let _ = cli.report(usage) }
         std.sys.Stdio.write_out("\nNone of the `servername`, `server-id` nor `$$NVIM` was provided.\n")?
@@ -53,7 +46,8 @@ test "explicit address wins over server id and environment" {
         let opts = cli.parse<Options>(["--server-id", "123", "--servername", "/tmp/explicit", "-c", "one", "-c", "two"])?
         assert server(opts) == .Some("/tmp/explicit")
         assert opts.command == ["one", "two"]
-        assert parse(["-c=one", "-ctwo", "--command=three"])?.command == ["one", "two", "three"]
+        assert tools.args.parse<Options>(["-c=one", "-ctwo", "--command=three"])?.command == ["one", "two", "three"]
+        assert (try tools.args.parse<Options>(["-c", "first", "-c", "--help"])) is .Err(e) && e.code == 2
         assert server(cli.parse<Options>(["--server-id", "123"])?) == .Some(tools.nvim.address("123"))
         assert server(cli.parse<Options>([])?) == .Some("/tmp/env")
     }
