@@ -18,16 +18,22 @@ pub fn direction(name: str) -> Option<Direction> {
     }
 }
 
-priv fn run(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+priv fn run(program: str, move args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     cmd.args = move args
-    let output = std.sys.Process.run(cmd) ?? return .None
+    try std.sys.Process.run_status(cmd)
+}
+
+// tmux, WezTerm and Zellij use stdout. After sending a pane shortcut,
+// a nonzero exit must not trigger a second move in the compositor.
+priv fn terminal(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let output = run(program, move args) ?? return .None
     .Some(output.stdout)
 }
 
 priv fn active(target: str, field: str) -> Option<u64> needs { std.sys.Process } {
     let format = "#{${field}}::#{pane_active}"
-    let text = run("tmux", ["list-panes", "-t", target.clone(), "-F", format]) ?? return .None
+    let text = terminal("tmux", ["list-panes", "-t", target.clone(), "-F", format]) ?? return .None
     for line in text.lines() {
         if (try std.text.strip_suffix(line, "::1")) is .Ok(value) {
             return .Some(std.num.parse_u64(value) ?? return .None)
@@ -48,7 +54,7 @@ priv fn tmux(title: str, d: Direction) -> bool needs { std.sys.Process } {
             if active(target, size) is .Some(limit) && limit > 0 && offset == limit - 1 { return false }
         }
     }
-    run("tmux", ["select-pane", "-t", target, d.tmux.clone()]).is_some()
+    terminal("tmux", ["select-pane", "-t", target, d.tmux.clone()]).is_some()
 }
 
 priv fn wezterm(title: str, d: Direction) -> bool needs { std.sys.Env, std.sys.Process } {
@@ -58,21 +64,21 @@ priv fn wezterm(title: str, d: Direction) -> bool needs { std.sys.Env, std.sys.P
     let pane = std.num.parse_u64(pair.after) ?? return false
     let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
     let socket = "WEZTERM_UNIX_SOCKET=$runtime/wezterm/gui-sock-$pid"
-    let reply = run("env", [socket, "wezterm", "cli", "get-pane-direction", d.capital.clone(),
+    let reply = terminal("env", [socket, "wezterm", "cli", "get-pane-direction", d.capital.clone(),
         "--pane-id", "$pane"]) ?? return false
     let next = std.num.parse_u64(reply.trim()) ?? return false
     if next == pane { return false }
     // Keep the original key shortcut: activate-pane does not immediately redraw.
-    run("wtype", ["-M", "ctrl", "-M", "alt", "-P", d.key.clone(), "-p", d.key.clone(),
+    terminal("wtype", ["-M", "ctrl", "-M", "alt", "-P", d.key.clone(), "-p", d.key.clone(),
         "-m", "alt", "-m", "ctrl"]).is_some()
 }
 
 priv fn zellij(title: str, d: Direction) -> bool needs { std.sys.Process } {
     let rest = std.text.strip_prefix(title, "Zellij (") ?? return false
     let id = (std.text.split_once(rest, ")") ?? return false).before
-    let before = run("zellij", ["-s", id.clone(), "action", "dump-layout"]) ?? return false
-    let _ = run("zellij", ["-s", id.clone(), "action", "move-focus", d.name.clone()])
-    let after = run("zellij", ["-s", id, "action", "dump-layout"]) ?? return false
+    let before = terminal("zellij", ["-s", id.clone(), "action", "dump-layout"]) ?? return false
+    let _ = terminal("zellij", ["-s", id.clone(), "action", "move-focus", d.name.clone()])
+    let after = terminal("zellij", ["-s", id, "action", "dump-layout"]) ?? return false
     before != after
 }
 
@@ -89,8 +95,15 @@ pub fn navigate(title: str, niri_app: Option<str>, d: Direction, skip: bool) -> 
     }
     if wezterm(title, d) || tmux(title, d) || zellij(title, d) { return .Moved }
     if niri_app is .Some(app) && herdr(app, title) {
-        let reply = run("herdr", ["pane", "focus", "--direction", d.name.clone()]) ?? ""
+        let reply = herdr_output("herdr", ["pane", "focus", "--direction", d.name.clone()]) ?? ""
         if changed(reply) { return .Moved }
     }
     .Desktop
+}
+
+test "a nonzero pane command counts as sent but cannot confirm a Herdr move" {
+    provide { std.sys.SystemProcess } {
+        assert terminal("/bin/false", []) == .Some("")
+        assert herdr_output("/bin/false", []).is_none()
+    }
 }

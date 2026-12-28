@@ -1,5 +1,11 @@
 namespace tools.focus
 
+priv fn herdr_output(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let output = run(program, move args) ?? return .None
+    if output.status != (.Code { code: 0 }) { return .None }
+    .Some(output.stdout)
+}
+
 priv fn changed(text: str) -> bool {
     let result = std.json.Cursor.new(text).field("result") ?? return false
     let focus = result.field("focus") ?? return false
@@ -11,7 +17,7 @@ priv fn herdr(app: str, title: str) -> bool {
 }
 
 priv fn focused_pane() -> Option<str> needs { std.sys.Process } {
-    let status = run("herdr-app", ["status"]) ?? return .None
+    let status = herdr_output("herdr-app", ["status"]) ?? return .None
     std.json.Cursor.new(status).opt_str("focused_pane") ?? .None
 }
 
@@ -49,9 +55,9 @@ priv fn editor_socket(text: str) -> Option<str> fails { std.json.Bad } {
 }
 
 priv fn pane_editor(pane: str) -> Option<str> needs { std.sys.Process } {
-    let world = run("herdr-app", ["ls"]) ?? return .None
+    let world = herdr_output("herdr-app", ["ls"]) ?? return .None
     let .Some(id) = (local_terminal(world, pane) ?? .None) else { return .None }
-    let info = run("hc", ["get", id]) ?? return .None
+    let info = herdr_output("hc", ["get", id]) ?? return .None
     editor_socket(info) ?? .None
 }
 
@@ -59,7 +65,7 @@ priv fn herdr_app(d: Direction, skip: bool) -> bool
     needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
     let .Some(before) = focused_pane() else { return false }
     if !skip && pane_editor(before) is .Some(id) && editor(id, d.key) { return true }
-    let reply = run("herdr-app", ["do", "pane.go", "--direction", d.name.clone()]) ?? return false
+    let reply = herdr_output("herdr-app", ["do", "pane.go", "--direction", d.name.clone()]) ?? return false
     // pane.go also returns ok at an edge.
     if !(std.json.Cursor.new(reply).bool_or("ok", false) ?? false) { return false }
     let .Some(after) = focused_pane() else { return false }
