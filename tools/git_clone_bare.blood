@@ -1,0 +1,81 @@
+namespace tools.git_clone_bare
+
+priv struct Target {
+    uri: str,
+    path: str,
+}
+
+priv fn local_path(path: str) -> str {
+    let end = path.len()
+    while path[..end].ends_with(".git") { end -= 4 }
+    // Blood's simple Unicode mapping drops the combining dot in U+0130.
+    std.text.lower(path[..end].clone().replace("İ", "i̇"))
+}
+
+priv fn target(arg: str, user: str) -> Target {
+    let remote = arg.starts_with("https://") || arg.starts_with("http://")
+    let host_path = std.text.strip_prefix(arg, "https://") ?? std.text.strip_prefix(arg, "http://") ?? arg.clone()
+    let known = host_path.starts_with("github.com") || host_path.starts_with("gitlab.com") ||
+        host_path.starts_with("bitbucket.com")
+    let normalized = host_path.replace(":", "/")
+    if (try std.text.rsplit_once(normalized, "@")) is .Ok(pair) {
+        return Target { uri: arg.clone(), path: local_path(pair.after) }
+    }
+    if remote && !known {
+        return Target { uri: arg.clone(), path: local_path(normalized) }
+    }
+
+    let r = tools.repo.parts(normalized.split("/"), user)
+    let uri = "git@${r.host}:${r.owner}/${r.name}"
+    Target { uri, path: local_path("${r.host}/${r.owner}/${r.name}") }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let .Some(arg) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.write_out("No repo specified\n")?
+        return 1
+    }
+    let dest = target(arg, tools.repo.user())
+    let path = "${tools.repo.root()?}/${dest.path}"
+    let status = tools.repo.git("", ["clone", "--bare", dest.uri, "$path/.bare"])?
+    if status != 0 { return status }
+    std.sys.write_text("$path/.git", "gitdir: ./.bare")?
+    let status = tools.repo.git(path, ["config", "remote.origin.fetch", tools.repo.FETCH])?
+    if status != 0 { return status }
+    let head = std.sys.Fs.read_text("$path/.bare/HEAD")?.trim()
+    let branch = (std.text.rsplit_once(head, "/") ?? return 1).after
+    let status = tools.repo.git(path, ["worktree", "add", "$path/$branch"])?
+    if status != 0 { return status }
+    let status = tools.repo.git(path, ["fetch"])?
+    if status != 0 { return status }
+    tools.repo.git(path, ["branch", "--set-upstream-to=origin/$branch"])?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let status = run()?
+    if status != 0 && std.sys.Env.arg(0).is_some() {
+        std.sys.Stdio.write_out("Command failed: $status\n")?
+    }
+    status
+}
+
+test "expand shorthand repository addresses" {
+    assert target("repo-name", "me").uri == "git@github.com:me/repo-name"
+    assert target("someone/repo-name", "me").uri == "git@github.com:someone/repo-name"
+    assert target("gitlab.com/someone/repo-name", "me").uri == "git@gitlab.com:someone/repo-name"
+    assert target("https://gitlab.com/someone/repo-name", "me").uri == "git@gitlab.com:someone/repo-name"
+    assert target("me@mylab.com/someone/repo-name", "me").uri == "me@mylab.com/someone/repo-name"
+}
+
+test "normalize local paths and preserve personal remote URLs" {
+    assert target("git@github.com/SomeOne/repo-name.git", "me").path == "github.com/someone/repo-name"
+    assert target("https://github.com/SomeOne/repo-name.git", "me").path == "github.com/someone/repo-name"
+    assert target("me@mylab.com/SomeOne/repo-name", "me").path == "mylab.com/someone/repo-name"
+    let personal = target("https://my.git.com/Repo-Name", "me")
+    assert personal.path == "my.git.com/repo-name"
+    assert personal.uri == "https://my.git.com/Repo-Name"
+    assert target("https://github.com-ci:key@example.org/Team/Repo.git.git", "me").path == "example.org/team/repo"
+    assert local_path("İsim") != local_path("isim")
+}

@@ -1,0 +1,58 @@
+namespace tools.repo
+
+pub struct Repo {
+    host: str,
+    owner: str,
+    name: str,
+}
+
+pub fn parts(move fields: Vec<str>, user: str) -> Repo {
+    let name = fields.pop() ?? ""
+    let owner = fields.pop() ?? user.clone()
+    let host = fields.pop() ?? "github.com"
+    Repo { host, owner, name }
+}
+
+pub fn root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var("PROJECTS") is .Some(path) { return path }
+    std.sys.Fs.resolve(".")?
+}
+
+pub fn user() -> str needs { std.sys.Env } {
+    std.sys.Env.var("USER") ?? "user"
+}
+
+test "project root and user defaults" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        assert root()? == std.sys.Fs.resolve(".")?
+        assert user() == "user"
+        std.sys.Env.Test.set("PROJECTS", "/tmp/work")
+        std.sys.Env.Test.set("USER", "alice")
+        assert root()? == "/tmp/work"
+        assert user() == "alice"
+    }
+}
+
+pub const FETCH: str = "+refs/heads/*:refs/remotes/origin/*"
+
+priv fn display(arg: str) -> str {
+    if arg.starts_with("https://") || arg.starts_with("http://") {
+        if (try std.text.rsplit_once(arg, "@")) is .Ok(pair) { return "***@${pair.after}" }
+    }
+    arg.clone()
+}
+
+pub fn git(cwd: str, move args: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let command = std.sys.command("git")
+    command.cwd = cwd.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let words = std.text.join(args.map { arg => display(arg) }, " ")
+    std.sys.Stdio.write_out("Running: git $words\n")?
+    command.args = move args
+    match std.sys.Process.run_status(command)?.status {
+        .Code { code } => code,
+        _ => 1,
+    }
+}

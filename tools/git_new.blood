@@ -1,0 +1,26 @@
+namespace tools.git_new
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let .Some(arg) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.write_out("No repo specified\n")?
+        return 1
+    }
+    let r = tools.repo.parts(std.text.splitn(arg, "/", 3), tools.repo.user())
+    let path = "${tools.repo.root()?}/${r.host}/${r.owner}/${r.name}"
+    std.sys.Stdio.write_out("New repository path: $path\n")?
+    if std.sys.Fs.exists(path)? {
+        std.sys.Stdio.write_out("Path already exists\n")?
+        return 1
+    }
+    std.sys.Fs.make_dir_all(path)?
+    let status = tools.repo.git(path, ["init", "--bare", ".bare"])?
+    if status != 0 { return status }
+    std.sys.write_text("$path/.git", "gitdir: ./.bare")?
+    let status = tools.repo.git(path, ["worktree", "add", "master", "--orphan"])?
+    if status != 0 { return status }
+    let uri = "git@${r.host}:${r.owner}/${r.name}.git"
+    let status = tools.repo.git(path, ["remote", "add", "origin", uri])?
+    if status != 0 { return status }
+    tools.repo.git(path, ["config", "remote.origin.fetch", tools.repo.FETCH])?
+}
