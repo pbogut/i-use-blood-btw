@@ -1,0 +1,30 @@
+namespace tools.ipc
+
+// Keep the remainder when one read contains multiple events. Decode only
+// complete lines, since the socket can split a UTF-8 character across reads.
+pub fn line(fd: std.os.Fd, mut buffer: std.bytes.Bytes) -> Option<str>
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let start: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(buffer, start, buffer.len(), 10)
+        if end < buffer.len() {
+            let text = std.text.from_utf8_slice(buffer.view_of()[..end]) ?? ""
+            buffer.consume(end + 1)
+            return .Some(text)
+        }
+        start = buffer.len()
+        if std.sys.Net.recv(fd, mut buffer)? == 0 { return .None }
+    }
+}
+
+test "read adjacent lines without waiting for the peer to close" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+        let (reader, writer) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move reader)
+        defer std.sys.Net.close_quiet(move writer)
+        std.sys.Net.send(writer, "one\ntwó\n")?
+        let buffer = std.bytes.Bytes.new()
+        assert line(reader, mut buffer)? == .Some("one")
+        assert line(reader, mut buffer)? == .Some("twó")
+    }
+}

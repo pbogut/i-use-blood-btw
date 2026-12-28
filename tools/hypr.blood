@@ -1,0 +1,20 @@
+namespace tools.hypr
+
+pub fn connect(socket: str) -> std.os.Fd needs { std.sys.Env, std.sys.Unix }
+    fails { std.sys.IoError } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/${std.os.current_euid() ?? 0}"
+    let .Some(signature) = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") else {
+        fail std.sys.IoError { path: "HYPRLAND_INSTANCE_SIGNATURE", kind: .NotFound }
+    }
+    std.sys.Unix.connect("$runtime/hypr/$signature/$socket")?
+}
+
+pub fn request(command: str) -> str needs { std.sys.Env, std.sys.Unix, std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let fd = connect(".socket.sock")?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "j/$command")?
+    let response = std.bytes.Bytes.new()
+    while std.sys.Net.recv(fd, mut response)? > 0 {}
+    response.to_str()?
+}

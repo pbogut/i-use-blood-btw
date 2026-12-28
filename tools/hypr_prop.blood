@@ -1,0 +1,83 @@
+namespace tools.hypr_prop
+
+/// Listen for active window changes in Hyprland.
+@derive(Copy, cli.Command)
+@cli.Command(name: "hypr-prop")
+priv struct Options {
+    @cli.Command(short: "a", help: "Print window address")
+    address: bool = false,
+    @cli.Command(short: "c", help: "Print window class")
+    class: bool = false,
+    @cli.Command(short: "t", help: "Print window title")
+    title: bool = false,
+}
+
+@derive(std.Json)
+priv struct Props {
+    address: str,
+    class: str,
+    title: str,
+}
+
+priv struct Pending {
+    window: Option<std.text.Pair> = .None,
+    address: Option<str> = .None,
+}
+
+// Hyprland sends the title and address in two events, in either order.
+priv fn update(mut pending: Pending, event: str) -> Option<Props> {
+    let pair = std.text.split_once(event, ">>") ?? return .None
+    match pair.before {
+        "activewindow" => {
+            pending.window = .Some(std.text.split_once(pair.after, ",") ?? return .None)
+        },
+        "activewindowv2" => {
+            pending.address = .Some(pair.after)
+        },
+        _ => return .None,
+    }
+    let .Some(address) = pending.address else { return .None }
+    let .Some(window) = pending.window else { return .None }
+    let result = Props { address: address.clone(), class: window.before.clone(), title: window.after.clone() }
+    pending = Pending {}
+    if result.class.is_empty() || result.title.is_empty() || result.address.is_empty() { return .None }
+    if !result.address.starts_with("0x") { result.address = "0x${result.address}" }
+    .Some(result)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let fd = tools.hypr.connect(".socket2.sock")?
+    defer std.sys.Net.close_quiet(move fd)
+    let buffer = std.bytes.Bytes.new()
+    let pending = Pending {}
+    while tools.ipc.line(fd, mut buffer)? is .Some(line) {
+        let .Some(p) = update(mut pending, line) else { continue }
+        if !opts.address && !opts.class && !opts.title { std.sys.Stdio.write_out("${std.json.encode(p)}\n")? }
+        if opts.title { std.sys.Stdio.write_out("${p.title}\n")? }
+        if opts.class { std.sys.Stdio.write_out("${p.class}\n")? }
+        if opts.address { std.sys.Stdio.write_out("${p.address}\n")? }
+    }
+    0
+}
+
+test "pair events in either order and preserve commas" {
+    let state = Pending {}
+    assert update(mut state, "activewindowv2>>ab").is_none()
+    assert update(mut state, "fullscreen>>0").is_none()
+    let p = update(mut state, "activewindow>>foot,a,b")
+    assert p is .Some(w) && w.address == "0xab" && w.title == "a,b"
+    assert update(mut state, "activewindow>>foo,title").is_none()
+    assert update(mut state, "activewindowv2>>cd").is_some()
+}
+
+test "consume incomplete pairs without carrying an old address forward" {
+    let state = Pending {}
+    for event in ["activewindow>>foot,", "activewindow>>,title", "activewindow>>,"] {
+        assert update(mut state, event).is_none()
+        assert update(mut state, "activewindowv2>>a").is_none()
+    }
+    assert update(mut state, "activewindow>>foot,new").is_none()
+    assert update(mut state, "activewindowv2>>b") is .Some(w) && w.address == "0xb"
+}

@@ -1,0 +1,76 @@
+namespace tools.niri
+
+pub fn connect() -> std.os.Fd needs { std.sys.Env, std.sys.Unix } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.var("NIRI_SOCKET") else {
+        fail std.sys.IoError { path: "NIRI_SOCKET", kind: .NotFound }
+    }
+    std.sys.Unix.connect(path)?
+}
+
+priv fn reply(fd: std.os.Fd, request: str, mut buffer: std.bytes.Bytes) -> str
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, "$request\n")?
+    let .Some(text) = tools.ipc.line(fd, mut buffer)? else {
+        fail std.sys.IoError { path: "niri", kind: .UnexpectedEof }
+    }
+    let response = std.json.Cursor.new(text)
+    if (try response.field("Ok")) is .Ok(ok) {
+        return std.text.from_utf8_slice(ok.raw() ?? b"") ?? ""
+    }
+    fail std.sys.IoError { path: response.str_or("Err", "invalid niri response") ?? "invalid niri response", kind: .Invalid }
+}
+
+pub fn request(body: str) -> str needs { std.sys.Env, std.sys.Unix, std.sys.Net }
+    fails { std.sys.IoError } {
+    let fd = connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let buffer = std.bytes.Bytes.new()
+    reply(fd, body, mut buffer)?
+}
+
+pub fn subscribe(fd: std.os.Fd, mut buffer: std.bytes.Bytes)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    if reply(fd, "\"EventStream\"", mut buffer)? != "\"Handled\"" {
+        fail std.sys.IoError { path: "niri event stream", kind: .Invalid }
+    }
+    std.sys.Net.shutdown_write(fd)?
+}
+
+pub fn action(name: str, fields: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net }
+    fails { std.sys.IoError } {
+    if request("{\"Action\":{\"$name\":$fields}}")? != "\"Handled\"" {
+        fail std.sys.IoError { path: name.clone(), kind: .Invalid }
+    }
+}
+
+@derive(std.Json)
+pub struct Window {
+    id: u64,
+    title: Option<str>,
+    app_id: Option<str>,
+    workspace_id: Option<u64>,
+    is_floating: bool,
+    is_focused: bool,
+}
+
+pub fn focused() -> Option<Window> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let response = request("\"FocusedWindow\"") ?? return .None
+    let window = std.json.Cursor.new(response).field("FocusedWindow") ?? return .None
+    window.decode<Option<Window>>() ?? .None
+}
+
+@derive(std.Json)
+pub struct Workspace {
+    id: u64,
+    idx: u64,
+    name: Option<str>,
+    output: Option<str>,
+    is_focused: bool,
+    active_window_id: Option<u64>,
+}
+
+pub fn workspaces() -> Vec<Workspace> needs { std.sys.Env, std.sys.Unix, std.sys.Net }
+    fails { std.sys.IoError, std.json.Bad } {
+    let response = request("\"Workspaces\"")?
+    std.json.Cursor.new(response).field("Workspaces")?.decode<Vec<Workspace>>()?
+}

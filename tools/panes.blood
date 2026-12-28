@@ -1,0 +1,96 @@
+namespace tools.focus
+
+pub struct Direction {
+    name: str,
+    capital: str,
+    key: str,
+    tmux: str,
+    offset: str,
+}
+
+pub fn direction(name: str) -> Option<Direction> {
+    match name {
+        "left" => .Some(Direction { name: "left", capital: "Left", key: "h", tmux: "-L", offset: "pane_left" }),
+        "right" => .Some(Direction { name: "right", capital: "Right", key: "l", tmux: "-R", offset: "pane_right" }),
+        "up" => .Some(Direction { name: "up", capital: "Up", key: "k", tmux: "-U", offset: "pane_top" }),
+        "down" => .Some(Direction { name: "down", capital: "Down", key: "j", tmux: "-D", offset: "pane_bottom" }),
+        _ => .None,
+    }
+}
+
+priv fn run(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    let output = std.sys.Process.run(cmd) ?? return .None
+    .Some(output.stdout)
+}
+
+priv fn active(target: str, field: str) -> Option<u64> needs { std.sys.Process } {
+    let format = "#{${field}}::#{pane_active}"
+    let text = run("tmux", ["list-panes", "-t", target.clone(), "-F", format]) ?? return .None
+    for line in text.lines() {
+        if (try std.text.strip_suffix(line, "::1")) is .Ok(value) {
+            return .Some(std.num.parse_u64(value) ?? return .None)
+        }
+    }
+    .None
+}
+
+priv fn tmux(title: str, d: Direction) -> bool needs { std.sys.Process } {
+    let suffix = std.text.split_once(title, " |t$$") ?? return false
+    let id = std.num.parse_u64(suffix.after) ?? return false
+    let target = "$$$id"
+    if active(target, d.offset) is .Some(offset) {
+        if d.name == "left" || d.name == "up" {
+            if offset == 0 { return false }
+        } else {
+            let size = if d.name == "right" { "window_width" } else { "window_height" }
+            if active(target, size) is .Some(limit) && limit > 0 && offset == limit - 1 { return false }
+        }
+    }
+    run("tmux", ["select-pane", "-t", target, d.tmux.clone()]).is_some()
+}
+
+priv fn wezterm(title: str, d: Direction) -> bool needs { std.sys.Env, std.sys.Process } {
+    let tail = std.text.split_once(title, " |w$$") ?? return false
+    let pair = std.text.split_once(tail.after, ":") ?? return false
+    let pid = std.num.parse_u64(pair.before) ?? return false
+    let pane = std.num.parse_u64(pair.after) ?? return false
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    let socket = "WEZTERM_UNIX_SOCKET=$runtime/wezterm/gui-sock-$pid"
+    let reply = run("env", [socket, "wezterm", "cli", "get-pane-direction", d.capital.clone(),
+        "--pane-id", "$pane"]) ?? return false
+    let next = std.num.parse_u64(reply.trim()) ?? return false
+    if next == pane { return false }
+    // Keep the original key shortcut: activate-pane does not immediately redraw.
+    run("wtype", ["-M", "ctrl", "-M", "alt", "-P", d.key.clone(), "-p", d.key.clone(),
+        "-m", "alt", "-m", "ctrl"]).is_some()
+}
+
+priv fn zellij(title: str, d: Direction) -> bool needs { std.sys.Process } {
+    let rest = std.text.strip_prefix(title, "Zellij (") ?? return false
+    let id = (std.text.split_once(rest, ")") ?? return false).before
+    let before = run("zellij", ["-s", id.clone(), "action", "dump-layout"]) ?? return false
+    let _ = run("zellij", ["-s", id.clone(), "action", "move-focus", d.name.clone()])
+    let after = run("zellij", ["-s", id, "action", "dump-layout"]) ?? return false
+    before != after
+}
+
+@derive(Copy)
+pub enum Outcome { Moved, RetryWithoutEditor, Desktop }
+
+pub fn navigate(title: str, niri_app: Option<str>, d: Direction, skip: bool) -> Outcome
+    needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    if niri_app == .Some("herdr-app") {
+        return if herdr_app(d, skip) { .Moved } else { .Desktop }
+    }
+    if !skip && editor_id(title) is .Some(id) {
+        return if editor(id, d.key) { .Moved } else { .RetryWithoutEditor }
+    }
+    if wezterm(title, d) || tmux(title, d) || zellij(title, d) { return .Moved }
+    if niri_app is .Some(app) && herdr(app, title) {
+        let reply = run("herdr", ["pane", "focus", "--direction", d.name.clone()]) ?? ""
+        if changed(reply) { return .Moved }
+    }
+    .Desktop
+}

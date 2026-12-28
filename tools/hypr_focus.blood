@@ -1,0 +1,91 @@
+namespace tools.hypr_focus
+
+/// Change focus between Hyprland, terminal panes and Neovim.
+@derive(cli.Command)
+@cli.Command(name: "hypr-focus")
+priv struct Options {
+    @cli.Command(positional: true, help: "left, right, up or down")
+    direction: str,
+    @cli.Command(help: "Skip Neovim splits")
+    skip_nvim: bool = false,
+    @cli.Command(help: "Allow left/right to switch monitors at the edge")
+    switch_monitor: bool = false,
+    @cli.Command(help: "Allow up/down to switch workspaces at the edge")
+    switch_workspace: bool = false,
+}
+
+// Evaluate the layout and dispatch together so scrolling cannot wrap at an edge.
+priv fn dispatcher(d: tools.focus.Direction, opts: Options) -> str {
+    let horizontal = d.name == "left" || d.name == "right"
+    let step: i32 = if d.name == "left" || d.name == "up" { -1 } else { 1 }
+    """
+    (function()
+        local direction = "${d.name}"
+        local horizontal = $horizontal
+        local step = $step
+        local window = hl.get_active_window()
+        local workspace = window and window.workspace
+            or hl.get_active_special_workspace() or hl.get_active_workspace()
+        if not workspace then
+            return hl.dsp.no_op()
+        end
+        if workspace.tiled_layout ~= "scrolling" or (window and window.floating) then
+            return hl.dsp.focus({ direction = direction })
+        end
+
+        if window then
+            local layout = window.layout
+            if not layout or not layout.column then
+                return hl.dsp.no_op()
+            end
+            if horizontal then
+                local next_column = layout.column.index + step
+                for _, candidate in ipairs(hl.get_workspace_windows(workspace)) do
+                    local other = candidate.layout
+                    if other and other.column and other.column.index == next_column then
+                        return hl.dsp.layout("focus " .. direction)
+                    end
+                end
+            else
+                -- Layout indices are zero-based; column.windows is a Lua array.
+                local next_index = layout.index_in_column + step
+                if next_index >= 0 and next_index < #layout.column.windows then
+                    return hl.dsp.layout("focus " .. direction)
+                end
+            end
+        end
+
+        if horizontal and ${opts.switch_monitor} then
+            local monitor = hl.get_monitor(direction)
+            if monitor and monitor ~= hl.get_active_monitor() then
+                return hl.dsp.focus({ monitor = monitor })
+            end
+        elseif not horizontal and ${opts.switch_workspace} then
+            return hl.dsp.focus({ workspace = step < 0 and "m-1" or "m+1" })
+        end
+        return hl.dsp.no_op()
+    end)()
+    """
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net,
+    std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    let .Some(d) = tools.focus.direction(opts.direction) else {
+        std.sys.Stdio.eprintln("Expected left, right, up or down")
+        return 2
+    }
+    loop {
+        let window = tools.hypr.request("activewindow") ?? break
+        let title = std.json.Cursor.new(window).str_or("title", "") ?? ""
+        match tools.focus.navigate(title, .None, d, opts.skip_nvim) {
+            .Moved => return 0,
+            .RetryWithoutEditor => opts.skip_nvim = true,
+            .Desktop => break,
+        }
+    }
+    let response = tools.hypr.request("dispatch ${dispatcher(d, opts).trim()} ") ?? "cannot connect to Hyprland"
+    if response.trim() == "ok" { return 0 }
+    std.sys.Stdio.eprintln("hypr-focus: $response")
+    1
+}

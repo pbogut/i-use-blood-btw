@@ -1,0 +1,104 @@
+namespace tools.niri_focus
+
+/// Change focus between Niri, terminal panes and Neovim.
+@derive(cli.Command)
+@cli.Command(name: "niri-focus")
+priv struct Options {
+    @cli.Command(positional: true, help: "left, right, up, down, next-workspace or prev-workspace")
+    direction: str,
+    @cli.Command(help: "Skip Neovim splits")
+    skip_nvim: bool = false,
+    @cli.Command(help: "Allow left/right to switch monitors at the edge")
+    switch_monitor: bool = false,
+    @cli.Command(help: "Allow up/down to switch workspaces at the edge")
+    switch_workspace: bool = false,
+    @cli.Command(help: "Skip named workspaces without a window")
+    skip_empty_named_workspaces: bool = false,
+}
+
+priv fn next(spaces: [tools.niri.Workspace], current: tools.niri.Workspace, up: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let distance = std.u64.MAX
+    for ws in spaces {
+        if ws.output != current.output || (ws.name.is_some() && ws.active_window_id.is_none()) { continue }
+        if ws.idx == current.idx || (ws.idx < current.idx) != up { continue }
+        let delta = if up { current.idx - ws.idx } else { ws.idx - current.idx }
+        if delta < distance {
+            distance = delta
+            best = .Some(ws.id)
+        }
+    }
+    best
+}
+
+priv fn state() -> (Vec<tools.niri.Workspace>, tools.niri.Workspace)
+    needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { std.sys.IoError, std.json.Bad } {
+    let spaces = tools.niri.workspaces()?
+    for ws in spaces {
+        if ws.is_focused {
+            let current = ws.clone()
+            return (move spaces, current)
+        }
+    }
+    fail std.sys.IoError { path: "No focused workspace", kind: .NotFound }
+}
+
+priv fn workspace(up: bool, window_first: bool, skip: bool)
+    needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let dir = if up { "Up" } else { "Down" }
+    let native = if window_first { "FocusWindowOrWorkspace$dir" } else { "FocusWorkspace$dir" }
+    if !skip { return tools.niri.action(native, "{}")? }
+    let initial: Option<(Vec<tools.niri.Workspace>, tools.niri.Workspace)> = try state()
+    let .Some((spaces, current)) = initial else {
+        std.sys.Stdio.eprintln("niri-focus: unable to read workspaces; falling back to native workspace navigation")
+        return tools.niri.action(native, "{}")?
+    }
+    if window_first {
+        tools.niri.action("FocusWindow$dir", "{}")?
+        let (updated, focused) = state()?
+        if current.id != focused.id || current.output != focused.output ||
+            current.active_window_id != focused.active_window_id { return }
+        spaces = move updated
+        current = move focused
+    }
+    if next(spaces, current, up) is .Some(id) {
+        tools.niri.action("FocusWorkspace", "{\"reference\":{\"Id\":$id}}")?
+    }
+}
+
+priv fn focus(mut opts: Options) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net,
+    std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.json.Bad } {
+    if opts.direction == "next-workspace" || opts.direction == "prev-workspace" {
+        workspace(opts.direction == "prev-workspace", false, opts.skip_empty_named_workspaces)?
+        return 0
+    }
+    let .Some(d) = tools.focus.direction(opts.direction) else {
+        std.sys.Stdio.eprintln("Invalid direction: ${opts.direction}")
+        return 2
+    }
+    while tools.niri.focused() is .Some(w) {
+        match tools.focus.navigate(w.title ?? "", .Some(w.app_id ?? ""), d, opts.skip_nvim) {
+            .Moved => return 0,
+            .RetryWithoutEditor => opts.skip_nvim = true,
+            .Desktop => break,
+        }
+    }
+    if d.name == "left" || d.name == "right" {
+        let prefix = if opts.switch_monitor { "FocusColumnOrMonitor" } else { "FocusColumn" }
+        tools.niri.action("$prefix${d.capital}", "{}")?
+    } else if opts.switch_workspace {
+        workspace(d.name == "up", true, opts.skip_empty_named_workspaces)?
+    } else {
+        tools.niri.action("FocusWindow${d.capital}", "{}")?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net,
+    std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    focus(mut opts) catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("niri-focus: $path"); 1 },
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("niri-focus: invalid response"); 1 },
+    }
+}

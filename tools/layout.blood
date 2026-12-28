@@ -1,0 +1,80 @@
+namespace tools.niri_layout_czar
+
+@derive(Copy)
+priv struct Window {
+    workspace: Option<u64>,
+    floating: bool,
+    width: f64,
+}
+
+@derive(Copy)
+priv struct Tiles {
+    count: u64,
+    first: u64,
+}
+
+priv struct State {
+    windows: Map<u64, Window> = Map.new(),
+    widths: Map<u64, f64> = Map.new(),
+    focused: Option<u64> = .None,
+    previous: Map<u64, Tiles> = Map.new(),
+}
+
+priv fn snapshot(state: State) -> Map<u64, Tiles> {
+    let result: Map<u64, Tiles> = Map.new()
+    for id in state.windows.keys_view() {
+        let w = state.windows.get(id) ?? continue
+        if w.floating { continue }
+        let .Some(ws) = w.workspace else { continue }
+        let tiles = result.lookup(ws) ?? Tiles { count: 0, first: id }
+        tiles.count += 1
+        result.insert(ws, tiles)
+    }
+    result
+}
+
+priv fn maximized(state: State, id: u64) -> bool {
+    let .Some(window) = state.windows.lookup(id) else { return false }
+    let .Some(ws) = window.workspace else { return false }
+    let .Some(width) = state.widths.lookup(ws) else { return false }
+    window.width >= width * 0.95
+}
+
+// Only transitions into or out of a single tiled window need actions.
+priv fn reconcile(mut state: State, moved: Option<u64>) -> Vec<u64> {
+    let current = snapshot(state)
+    let actions: Vec<u64> = []
+    let ids: Vec<u64> = []
+    for ws in current.keys_view() { ids.push(ws) }
+    ids.sort()
+    for ws in ids {
+        let prev = state.previous.lookup(ws) ?? Tiles { count: 0, first: 0 }
+        let now = current.get(ws) ?? continue
+        if prev.count == now.count { continue }
+        if now.count == 1 && !maximized(state, now.first) {
+            actions.push(now.first)
+        } else if prev.count == 1 && now.count > 1 && maximized(state, prev.first) {
+            actions.push(prev.first)
+        }
+    }
+    if moved is .Some(id) && state.windows.lookup(id) is .Some(w) && w.workspace is .Some(ws) {
+        if current.lookup(ws) is .Some(tiles) && tiles.count > 1 && maximized(state, id) {
+            actions.push(id)
+        }
+    }
+    state.previous = move current
+    actions
+}
+
+test "ignore floating windows and restore the old column when another tile arrives" {
+    let state = State {}
+    state.widths.insert(1, 1000.0)
+    state.windows.insert(9, Window { workspace: .Some(1), floating: true, width: 400.0 })
+    assert reconcile(mut state, .None).is_empty()
+    state.windows.insert(1, Window { workspace: .Some(1), floating: false, width: 900.0 })
+    assert reconcile(mut state, .None) == [1]
+    state.windows.insert(1, Window { workspace: .Some(1), floating: false, width: 950.0 })
+    state.windows.insert(2, Window { workspace: .Some(1), floating: false, width: 500.0 })
+    assert reconcile(mut state, .None) == [1]
+    assert reconcile(mut state, .None).is_empty()
+}

@@ -1,0 +1,94 @@
+namespace tools.focus
+
+priv fn changed(text: str) -> bool {
+    let result = std.json.Cursor.new(text).field("result") ?? return false
+    let focus = result.field("focus") ?? return false
+    focus.bool_or("changed", false) ?? false
+}
+
+priv fn herdr(app: str, title: str) -> bool {
+    app == "Alacritty.herdr" || title.ends_with(" |h$$")
+}
+
+priv fn focused_pane() -> Option<str> needs { std.sys.Process } {
+    let status = run("herdr-app", ["status"]) ?? return .None
+    std.json.Cursor.new(status).opt_str("focused_pane") ?? .None
+}
+
+// Only the active local space is allowed to supply a Neovim socket.
+priv fn local_terminal(world: str, pane: str) -> Option<str> fails { std.json.Bad } {
+    let spaces = std.json.Cursor.new(world).field("spaces")?
+    while spaces.next_elem()? is .Some(space) {
+        if !space.bool_or("active", false)? { continue }
+        if space.opt_field("machine")?.is_some() { return .None }
+        let tabs = space.field("tabs")?
+        while tabs.next_elem()? is .Some(tab) {
+            if !tab.bool_or("active", false)? { continue }
+            let terminals = tab.field("terminals")?
+            while terminals.next_elem()? is .Some(t) {
+                if t.str_or("pane", "")? == pane { return t.opt_str("terminal")? }
+            }
+            break
+        }
+        break
+    }
+    .None
+}
+
+priv fn editor_socket(text: str) -> Option<str> fails { std.json.Bad } {
+    let terminal = std.json.Cursor.new(text)
+    let fg = terminal.field("foreground")?
+    if fg.str_or("name", "")? != "nvim" { return .None }
+    if fg.opt_field("argv")? is .Some(args) {
+        let argv = args.decode<Vec<str>>()?
+        for i in 1..argv.len() {
+            if argv[i - 1] == "--listen" && argv[i].starts_with("/") { return .Some(argv[i].clone()) }
+        }
+    }
+    editor_id(terminal.str_or("title", "")?)
+}
+
+priv fn pane_editor(pane: str) -> Option<str> needs { std.sys.Process } {
+    let world = run("herdr-app", ["ls"]) ?? return .None
+    let .Some(id) = (local_terminal(world, pane) ?? .None) else { return .None }
+    let info = run("hc", ["get", id]) ?? return .None
+    editor_socket(info) ?? .None
+}
+
+priv fn herdr_app(d: Direction, skip: bool) -> bool
+    needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let .Some(before) = focused_pane() else { return false }
+    if !skip && pane_editor(before) is .Some(id) && editor(id, d.key) { return true }
+    let reply = run("herdr-app", ["do", "pane.go", "--direction", d.name.clone()]) ?? return false
+    // pane.go also returns ok at an edge.
+    if !(std.json.Cursor.new(reply).bool_or("ok", false) ?? false) { return false }
+    let .Some(after) = focused_pane() else { return false }
+    before != after
+}
+
+test "Herdr window marker or app ID" {
+    assert herdr("Alacritty.herdr", "zsh")
+    assert herdr("Alacritty", "zsh | project |h$$")
+    assert !herdr("Alacritty", "zsh")
+}
+
+test "only changed pane focus counts as a move" {
+    assert changed(r#"{"result":{"type":"pane_focus_direction","focus":{"changed":true}}}"#)
+    assert !changed(r#"{"result":{"focus":{"changed":false}}}"#)
+    assert !changed(r#"{"error":{"code":"not_found"}}"#)
+    assert !changed("not json")
+}
+
+test "ignore remote and hidden Herdr terminals" {
+    let world = r#"{"spaces":[{"active":true,"machine":null,"tabs":[{"active":false,"terminals":[{"pane":"p3","terminal":"hidden"}]},{"active":true,"terminals":[{"pane":"p1","terminal":"t1"},{"pane":"p2","terminal":"t2"}]}]}]}"#
+    assert local_terminal(world, "p2")? == .Some("t2")
+    assert local_terminal(world, "p3")?.is_none()
+    assert local_terminal(world.replace("null", "\"vps\""), "p2")?.is_none()
+}
+
+test "prefer listen address and ignore stale titles" {
+    let terminal = r#"{"title":"user@host:nvim:123:project","foreground":{"name":"nvim","argv":["nvim"]}}"#
+    assert editor_socket(terminal)? == .Some("123")
+    assert editor_socket(terminal.replace("]", ",\"--listen\",\"/tmp/editor.sock\"]"))? == .Some("/tmp/editor.sock")
+    assert editor_socket(terminal.replace("\"nvim\"", "\"zsh\""))?.is_none()
+}

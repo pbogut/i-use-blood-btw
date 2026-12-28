@@ -1,0 +1,122 @@
+namespace tools.niri_named_workspace
+
+/// Focus or move a window to a named workspace in Niri.
+@derive(cli.Command)
+@cli.Command(name: "niri-named-workspace")
+priv struct Options {
+    @cli.Command(positional: true, help: "focus or move")
+    action: str,
+    @cli.Command(positional: true, help: "Workspace name")
+    name: str,
+    @cli.Command(short: "o", help: "Create the workspace on this output")
+    output: Option<str>,
+    @cli.Command(short: "c", help: "Set column width, e.g. 50%, 800 or +10%")
+    column_width: Option<str>,
+    @cli.Command(short: "w", help: "Set window width")
+    window_width: Option<str>,
+}
+
+priv fn size(value: str) -> Option<str> {
+    let op = if value.starts_with("-") || value.starts_with("+") { "Adjust" } else { "Set" }
+    let number = std.text.strip_prefix(value, "+") ?? value.clone()
+    if value.starts_with("+") && (number.starts_with("-") || number.starts_with("+")) { return .None }
+    if (try std.text.strip_suffix(number, "%")) is .Ok(percent) {
+        let n = std.num.parse_f64(percent) ?? return .None
+        if !std.f64.is_finite(n) { return .None }
+        return .Some("{\"${op}Proportion\":${std.json.encode(n)}}")
+    }
+    let n = std.num.parse_i32(number) ?? return .None
+    .Some("{\"${op}Fixed\":$n}")
+}
+
+// Clap refuses another flag in place of a value. A negative width can be
+// attached with '=' so the parser knows it belongs to the preceding option.
+priv fn missing_value(args: [str]) -> Option<str> {
+    for i in 0..args.len() {
+        match args[i] {
+            "--" => break,
+            "-o" | "--output" | "-w" | "--window-width" | "-c" | "--column-width" => {
+                if i + 1 == args.len() || (args[i + 1].starts_with("-") && args[i + 1] != "-") {
+                    return .Some(args[i].clone())
+                }
+            },
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn ensure_workspace(opts: Options, name: str) -> Option<u64>
+    needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad } {
+    let spaces = tools.niri.workspaces()?
+    let output = opts.output.clone()
+    for ws in spaces {
+        if ws.name == .Some(opts.name.clone()) { return .Some(ws.id) }
+        if output.is_none() && ws.is_focused { output = ws.output.clone() }
+    }
+    let .Some(target) = output else {
+        std.sys.Stdio.eprintln("No focused output found")
+        return .None
+    }
+    for ws in spaces {
+        if ws.output == .Some(target.clone()) && ws.name.is_none() && ws.active_window_id.is_none() {
+            tools.niri.action("SetWorkspaceName", "{\"name\":$name,\"workspace\":{\"Id\":${ws.id}}}")?
+            return .Some(ws.id)
+        }
+    }
+    std.sys.Stdio.eprintln("No empty unnamed workspace available on output $target")
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad } {
+    let raw = std.os.args()
+    if missing_value(raw) is .Some(flag) {
+        std.sys.Stdio.eprintln("A value is required for $flag")
+        return 2
+    }
+    let args = raw.map { a =>
+        if a.starts_with("-c=") || a.starts_with("-w=") || a.starts_with("-o=") {
+            "${a[..2]}${a[3..]}"
+        } else { a.clone() }
+    }
+    let opts = cli.parse<Options>(args) catch { usage => return cli.report(usage) }
+    let column = opts.column_width.clone().map { move v => size(v) ?? "" }
+    let window = opts.window_width.clone().map { move v => size(v) ?? "" }
+    if column == .Some("") || window == .Some("") {
+        let flag = if column == .Some("") { "column" } else { "window" }
+        std.sys.Stdio.eprintln("Invalid --$flag-width value: error parsing value")
+        return 1
+    }
+    if opts.action != "focus" && opts.action != "move" {
+        std.sys.Stdio.eprintln("Unknown action: ${opts.action}. Use 'focus' or 'move'.")
+        return 1
+    }
+    let name = std.json.encode(opts.name)
+    let .Some(id) = ensure_workspace(opts, name)? else { return 0 }
+    std.sys.Stdio.write_out("$id\n")?
+    let reference = "{\"Name\":$name}"
+    if opts.action == "focus" {
+        tools.niri.action("FocusWorkspace", "{\"reference\":$reference}")?
+    } else {
+        tools.niri.action("MoveWindowToWorkspace", "{\"window_id\":null,\"reference\":$reference,\"focus\":true}")?
+    }
+    if column is .Some(change) { tools.niri.action("SetColumnWidth", "{\"change\":$change}")? }
+    if window is .Some(change) { tools.niri.action("SetWindowWidth", "{\"id\":null,\"change\":$change}")? }
+    0
+}
+
+test "absolute and relative sizes" {
+    assert size("800") == .Some("{\"SetFixed\":800}")
+    assert size("-10") == .Some("{\"AdjustFixed\":-10}")
+    assert size("+5.5%") == .Some("{\"AdjustProportion\":5.5}")
+    assert size("50%px").is_none()
+    assert size("+-10%").is_none()
+    assert size("++10").is_none()
+}
+
+test "reject missing output before moving a window" {
+    assert missing_value(["move", "dev", "-o", "--column-width=50%"]) == .Some("-o")
+    assert missing_value(["move", "dev", "-o", "DP-1", "--window-width=-20"]).is_none()
+}

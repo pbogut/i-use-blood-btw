@@ -1,0 +1,48 @@
+namespace tools.niri_focus
+
+priv fn ws(id: u64, idx: u64, name: Option<str>, window: Option<u64>) -> tools.niri.Workspace {
+    tools.niri.Workspace {
+        id, idx, name: name.clone(), active_window_id: window, is_focused: false, output: .Some("DP-1"),
+    }
+}
+
+test "skip empty named workspaces in index order" {
+    let spaces = [
+        ws(70, 7, .Some("occupied"), .Some(1)), ws(20, 2, .Some("empty"), .None),
+        ws(80, 8, .None, .None), ws(60, 6, .Some("also-empty"), .None),
+        ws(500, 1, .None, .None), ws(99, 5, .Some("work"), .Some(2)),
+        ws(30, 3, .Some("another-empty"), .None),
+    ]
+    assert next(spaces, spaces[4], false) == .Some(99)
+    assert next(spaces, spaces[5], true) == .Some(500)
+    assert next(spaces, spaces[5], false) == .Some(70)
+    assert next(spaces, spaces[0], true) == .Some(99)
+    assert next(spaces, spaces[0], false) == .Some(80)
+    assert next(spaces, spaces[2], true) == .Some(70)
+    assert next(spaces, spaces[2], false).is_none()
+    assert next(spaces, spaces[4], true).is_none()
+    assert next(spaces, spaces[1], false) == .Some(99)
+    assert next(spaces, spaces[1], true) == .Some(500)
+}
+
+test "stop before other outputs and empty named workspaces" {
+    let spaces = [ws(1, 1, .None, .Some(1)), ws(2, 2, .Some("empty-above"), .None),
+        ws(3, 3, .Some("current"), .Some(3)), ws(4, 4, .Some("empty-below"), .None), ws(5, 5, .None, .Some(5))]
+    spaces[0].output = .Some("DP-2")
+    spaces[4].output = .Some("DP-2")
+    assert next(spaces, spaces[2], true).is_none()
+    assert next(spaces, spaces[2], false).is_none()
+}
+
+test "Neovim fallback retains direction and navigation flags" {
+    let cases: Vec<Vec<str>> = [["down"], ["down", "--switch-workspace"], ["--switch-monitor", "left"],
+        ["up", "--switch-monitor", "--switch-workspace"]]
+    for args in cases {
+        let opts = cli.parse<Options>(args)?
+        opts.skip_nvim = true
+        let pos: u64 = if args[0].starts_with("--") { 1 } else { 0 }
+        assert opts.direction == args[pos]
+        assert opts.switch_monitor == args.contains("--switch-monitor")
+        assert opts.switch_workspace == args.contains("--switch-workspace")
+    }
+}

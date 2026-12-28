@@ -1,0 +1,64 @@
+namespace tools.focus
+
+priv fn editor_id(title: str) -> Option<str> {
+    let tail = std.text.split_once(title, ":nvim:") ?? return .None
+    let pair = std.text.split_once(tail.after, ":") ?? return .None
+    if pair.before.is_empty() { return .None }
+    .Some(pair.before)
+}
+
+priv fn socket_path(id: str, runtime: str) -> Option<str> {
+    if id.starts_with("/") { return .Some(id.clone()) }
+    if !id.starts_with("H/") { return .Some(tools.nvim.address(id)) }
+    let parts = id.split("/")
+    if parts.len() != 3 || parts[1].len() != 16 || parts[2].is_empty() { return .None }
+    for i in 0..16 {
+        if !std.text.is_ascii_hexdigit(parts[1].byte(i)) { return .None }
+    }
+    for i in 0..parts[2].len() {
+        let b = parts[2].byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return .None }
+    }
+    .Some("$runtime/herdr-nvim/${parts[1]}/${parts[2]}.sock")
+}
+
+priv fn editor(id: str, key: str) -> bool
+    needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/${std.os.current_euid() ?? 0}"
+    let .Some(path) = socket_path(id, runtime) else { return false }
+    let fd = std.sys.Unix.connect(path) ?? return false
+    defer std.sys.Net.close_quiet(move fd)
+    let before = tools.nvim.call(fd, 1, "nvim_eval", "winnr()") ?? return false
+    let _ = tools.nvim.call(fd, 2, "nvim_command", "wincmd $key") ?? return false
+    let after = tools.nvim.call(fd, 3, "nvim_eval", "winnr()") ?? return false
+    (before ?? 0) != 0 && (after ?? 0) != 0 && before != after
+}
+
+test "parse editor IDs with Herdr title suffixes" {
+    for id in ["123", "herdr-w2C", "H/0123456789abcdef/w2C", "/run/user/1000/herdr-nvim/0123456789abcdef/w2C.sock"] {
+        assert editor_id("user@host:nvim:$id:~/project [workspace] |h$$") == .Some(id.clone())
+    }
+    for title in ["zsh [workspace] |h$$", "user@host:nvim::~/project", "user@host:nvim:~/project"] {
+        assert editor_id(title).is_none()
+    }
+}
+
+test "resolve compact Herdr IDs relative to the runtime directory" {
+    for runtime in ["/run/user/1000", "/tmp/runtime"] {
+        assert socket_path("H/0123456789abcdef/w2C", runtime) == .Some("$runtime/herdr-nvim/0123456789abcdef/w2C.sock")
+    }
+}
+
+test "preserve absolute and legacy socket addresses" {
+    for id in ["123", "herdr-w2C"] {
+        assert socket_path(id, "/tmp/runtime") == .Some("/run/user/${std.os.current_euid() ?? 0}/nvim.$id.0")
+    }
+    assert socket_path("/run/custom.sock", "/tmp/runtime") == .Some("/run/custom.sock")
+}
+
+test "reject malformed compact IDs" {
+    for id in ["H/", "H/short/w2C", "H/zzzzzzzzzzzzzzzz/w2C", "H/0123456789abcdef/",
+        "H/0123456789abcdef/..", "H/0123456789abcdef/w2C/extra"] {
+        assert socket_path(id, "/tmp/runtime").is_none()
+    }
+}

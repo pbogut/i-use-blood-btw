@@ -1,0 +1,64 @@
+namespace tools.niri_prop
+
+/// Query the focused Niri window.
+@derive(Copy, cli.Command)
+@cli.Command(name: "niri-prop")
+priv struct Options {
+    @cli.Command(short: "l", help: "Listen for focus changes")
+    listen: bool = false,
+    @cli.Command(short: "t", help: "Print the window title")
+    title: bool = false,
+    @cli.Command(short: "i", help: "Print the application ID")
+    app_id: bool = false,
+}
+
+@derive(std.Json)
+priv struct Props {
+    app_id: Option<str>,
+    is_floating: bool,
+    title: Option<str>,
+    window_id: u64,
+    workspace_id: Option<u64>,
+}
+
+priv fn display(window: tools.niri.Window, opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !opts.title && !opts.app_id {
+        let json = std.json.encode(Props {
+            app_id: window.app_id.clone(), is_floating: window.is_floating,
+            title: window.title.clone(), window_id: window.id, workspace_id: window.workspace_id,
+        })
+        std.sys.Stdio.write_out("$json\n")?
+    }
+    if opts.app_id { std.sys.Stdio.write_out("${window.app_id ?? ""}\n")? }
+    if opts.title { std.sys.Stdio.write_out("${window.title ?? ""}\n")? }
+}
+
+priv fn event_window(text: str) -> Option<tools.niri.Window>
+    needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { std.json.Bad } {
+    let event = std.json.Cursor.new(text)
+    if event.opt_field("WindowOpenedOrChanged")? is .Some(change) {
+        let w = change.field("window")?.decode<tools.niri.Window>()?
+        if w.is_focused { return .Some(w) }
+    }
+    if event.opt_field("WindowFocusChanged")? is .Some(change) {
+        if change.opt_u64("id")?.is_some() { return tools.niri.focused() }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let opts = cli.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
+    if tools.niri.focused() is .Some(w) { display(w, opts)? }
+    if !opts.listen { return 0 }
+
+    let fd = tools.niri.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let buffer = std.bytes.Bytes.new()
+    tools.niri.subscribe(fd, mut buffer)?
+    while tools.ipc.line(fd, mut buffer)? is .Some(text) {
+        if (event_window(text) ?? .None) is .Some(w) { display(w, opts)? }
+    }
+    0
+}

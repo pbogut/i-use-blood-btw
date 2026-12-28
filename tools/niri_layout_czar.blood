@@ -1,0 +1,122 @@
+namespace tools.niri_layout_czar
+
+priv fn widths(outputs: str, spaces: [tools.niri.Workspace]) -> Map<u64, f64> fails { std.json.Bad } {
+    let data = std.json.Cursor.new(outputs).field("Outputs")?
+    let result: Map<u64, f64> = Map.new()
+    for ws in spaces {
+        let .Some(name) = ws.output else { continue }
+        let output = data.field(name) ?? continue
+        let .Some(logical) = output.opt_field("logical")? else { continue }
+        result.insert(ws.id, logical.field("width")?.as_f64()?)
+    }
+    result
+}
+
+priv fn tile_width(layout: std.json.Cursor) -> f64 fails { std.json.Bad } {
+    layout.field("tile_size")?.index(0)?.as_f64()?
+}
+
+priv fn upsert(mut state: State, data: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    let id = data.field("id")?.as_u64()?
+    let info = Window {
+        workspace: data.opt_u64("workspace_id")?,
+        floating: data.field("is_floating")?.as_bool()?,
+        width: tile_width(data.field("layout")?)?,
+    }
+    let old = state.windows.lookup(id)
+    if data.bool_or("is_focused", false)? { state.focused = .Some(id) }
+    state.windows.insert(id, info)
+    if old is .Some(prev) && info.workspace.is_some() && info.workspace != prev.workspace {
+        return .Some(id)
+    }
+    .None
+}
+
+priv fn handle(mut state: State, line: str) -> Vec<u64>
+    needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { std.json.Bad, std.sys.IoError } {
+    let event = std.json.Cursor.new(line)
+    let .Some(field) = event.next_field()? else { return [] }
+    let data = field.value
+    match field.key_str()? {
+        "WindowsChanged" => {
+            // A full sync establishes the baseline without changing the layout.
+            let windows = data.field("windows")?
+            state.windows.clear()
+            state.focused = .None
+            while windows.next_elem()? is .Some(w) { let _ = upsert(mut state, w)? }
+            state.previous = snapshot(state)
+        },
+        "WindowOpenedOrChanged" => {
+            let moved = upsert(mut state, data.field("window")?)?
+            return reconcile(mut state, moved)
+        },
+        "WindowClosed" => {
+            let id = data.field("id")?.as_u64()?
+            let _ = state.windows.remove(id)
+            if state.focused == .Some(id) { state.focused = .None }
+            return reconcile(mut state, .None)
+        },
+        "WindowFocusChanged" => state.focused = data.opt_u64("id")?,
+        "WorkspacesChanged" => {
+            let spaces = data.field("workspaces")?.decode<Vec<tools.niri.Workspace>>()?
+            state.widths = widths(tools.niri.request("\"Outputs\"")?, spaces)?
+        },
+        "WindowLayoutsChanged" => {
+            let changes = data.field("changes")?
+            while changes.next_elem()? is .Some(change) {
+                let id = change.index(0)?.as_u64()?
+                let .Some(info) = state.windows.lookup(id) else { continue }
+                info.width = tile_width(change.index(1)?)?
+                state.windows.insert(id, info)
+            }
+        },
+        _ => {},
+    }
+    []
+}
+
+priv fn toggle(state: State, id: u64) needs { std.sys.Env, std.sys.Net, std.sys.Unix }
+    fails { std.sys.IoError } {
+    let refocus = state.focused != .Some(id)
+    if refocus { tools.niri.action("FocusWindow", "{\"id\":$id}")? }
+    let result = try tools.niri.action("MaximizeColumn", "{}")
+    if refocus && state.focused is .Some(old) && state.windows.contains(old) {
+        tools.niri.action("FocusWindow", "{\"id\":$old}")?
+    }
+    result?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad } {
+    let outputs = tools.niri.request("\"Outputs\"")?
+    let state = State { widths: widths(outputs, tools.niri.workspaces()?)? }
+    let fd = tools.niri.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let buffer = std.bytes.Bytes.new()
+    tools.niri.subscribe(fd, mut buffer)?
+    while tools.ipc.line(fd, mut buffer)? is .Some(line) {
+        let actions = handle(mut state, line) catch {
+            std.json.Bad { .. } => continue,
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Failed to fetch outputs: $path")
+                continue
+            },
+        }
+        for id in actions {
+            toggle(state, id) catch {
+                std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Failed to send action: $path"),
+            }
+        }
+    }
+}
+
+test "initial sync leaves windows alone and a moved maximized tile shrinks" {
+    provide { std.sys.SystemEnv, std.sys.Unix.Live, std.sys.Net.Live } {
+        let state = State {}
+        state.widths.insert(1, 1000.0)
+        let sync = r#"{"WindowsChanged":{"windows":[{"id":7,"workspace_id":1,"is_floating":false,"layout":{"tile_size":[800,900]}},{"id":9,"workspace_id":2,"is_floating":false,"layout":{"tile_size":[980,900]}}]}}"#
+        let moved = r#"{"WindowOpenedOrChanged":{"window":{"id":9,"workspace_id":1,"is_floating":false,"layout":{"tile_size":[980,900]}}}}"#
+        assert handle(mut state, sync)?.is_empty()
+        assert handle(mut state, moved)? == [9]
+    }
+}
