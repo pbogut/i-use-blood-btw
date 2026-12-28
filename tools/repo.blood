@@ -14,8 +14,10 @@ pub fn parts(move fields: Vec<str>, user: str) -> Repo {
 }
 
 pub fn root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Env.var("PROJECTS") is .Some(path) { return path }
-    std.sys.Fs.resolve(".")?
+    // Worktree commands run inside the repository, so resolve relative roots here.
+    let path = std.sys.Env.var_non_empty("PROJECTS") ?? "."
+    if path.starts_with("/") { return path }
+    std.sys.Fs.resolve(path)?
 }
 
 pub fn user() -> str needs { std.sys.Env } {
@@ -30,6 +32,18 @@ test "project root and user defaults" {
         std.sys.Env.Test.set("USER", "alice")
         assert root()? == "/tmp/work"
         assert user() == "alice"
+    }
+}
+
+test "resolve relative project roots before changing Git's working directory" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let cwd = std.sys.Fs.resolve(".")?
+        std.sys.Env.Test.set("PROJECTS", ".")
+        assert root()? == cwd
+        std.sys.Env.Test.set("PROJECTS", "my projects")
+        assert root()? == "$cwd/my projects"
+        std.sys.Env.Test.set("PROJECTS", "")
+        assert root()? == cwd
     }
 }
 
