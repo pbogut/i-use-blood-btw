@@ -21,9 +21,13 @@ elsewhere, use `make install PREFIX=/usr/local` or set `DESTDIR` for staging.
 
 ## Git
 
-`git-new [host/][owner/]repo` creates a bare repository in `.bare`, a `.git`
+`git-new [--json] [host/][owner/]repo` creates a bare repository in `.bare`, a `.git`
 pointer and a `master` worktree. The default host is `github.com` and the
 default owner is `$USER`.
+
+With `--json`, `git-new` writes one object to stdout on success. `path` is
+the absolute path to the worktree, `branch` is `master`, `origin` is the SSH
+URL and `bare_path` is the absolute path to `.bare`. Diagnostics go to stderr.
 
 `git-clone-bare [host/][owner/]repo` also accepts repository URLs. It creates a
 worktree for the default branch and sets its upstream. Both commands use

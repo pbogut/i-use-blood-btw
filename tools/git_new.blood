@@ -1,26 +1,84 @@
 namespace tools.git_new
 
+/// Create a bare Git repository and a master worktree.
+@derive(cli.Command)
+@cli.Command(name: "git-new")
+priv struct Options {
+    @cli.Command(positional: true, help: "[host/][owner/]repo")
+    repo: str,
+    /// Print the worktree and repository details as JSON.
+    json: bool = false,
+}
+
+@derive(std.Json)
+priv struct CreatedRepo {
+    path: str,
+    branch: str,
+    origin: str,
+    bare_path: str,
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError } {
-    let .Some(arg) = std.sys.Env.arg(0) else {
+    let args = std.os.args()
+    if args.is_empty() {
         std.sys.Stdio.write_out("No repo specified\n")?
         return 1
     }
-    let r = tools.repo.parts(std.text.splitn(arg, "/", 3), tools.repo.user())
+    let opts = tools.args.parse<Options>(move args) catch { usage => return cli.report(usage) }
+    let r = tools.repo.parts(std.text.splitn(opts.repo, "/", 3), tools.repo.user())
     let path = "${tools.repo.root()?}/${r.host}/${r.owner}/${r.name}"
-    std.sys.Stdio.write_out("New repository path: $path\n")?
+    if !opts.json { std.sys.Stdio.write_out("New repository path: $path\n")? }
     if std.sys.Fs.exists(path)? {
-        std.sys.Stdio.write_out("Path already exists\n")?
+        if opts.json { std.sys.Stdio.eprintln("Path already exists") }
+        else { std.sys.Stdio.write_out("Path already exists\n")? }
         return 1
     }
     std.sys.Fs.make_dir_all(path)?
-    let status = tools.repo.git(path, ["init", "--bare", ".bare"])?
+    let status = tools.repo.run_git(path, ["init", "--bare", ".bare"], opts.json)?
     if status != 0 { return status }
     std.sys.write_text("$path/.git", "gitdir: ./.bare")?
-    let status = tools.repo.git(path, ["worktree", "add", "master", "--orphan"])?
+    let branch = "master"
+    let status = tools.repo.run_git(path, ["worktree", "add", branch.clone(), "--orphan"], opts.json)?
     if status != 0 { return status }
-    let uri = "git@${r.host}:${r.owner}/${r.name}.git"
-    let status = tools.repo.git(path, ["remote", "add", "origin", uri])?
+    let origin = "git@${r.host}:${r.owner}/${r.name}.git"
+    let status = tools.repo.run_git(path, ["remote", "add", "origin", origin.clone()], opts.json)?
     if status != 0 { return status }
-    tools.repo.git(path, ["config", "remote.origin.fetch", tools.repo.FETCH])?
+    let status = tools.repo.run_git(path, ["config", "remote.origin.fetch", tools.repo.FETCH], opts.json)?
+    if status != 0 { return status }
+    if opts.json {
+        let root = std.sys.Fs.resolve(path)?
+        let json = std.json.encode(CreatedRepo {
+            path: "$root/$branch", branch, origin, bare_path: "$root/.bare",
+        })
+        std.sys.Stdio.write_out("$json\n")?
+    }
+    0
+}
+
+test "git-new --json reports the worktree and bare repository on success only" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/my \"projects\"")?
+        std.sys.Fs.symlink("/my \"projects\"", "/link")?
+        std.sys.Env.Test.set("PROJECTS", "/link")
+        std.sys.Env.Test.push_arg("--json")
+        std.sys.Env.Test.push_arg("git.example/team/demo")
+        assert main()? == 0
+        let result = std.json.decode<Map<str, str>>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert result.len() == 4
+        assert result.get("path")? == "/my \"projects\"/git.example/team/demo/master"
+        assert result.get("branch")? == "master"
+        assert result.get("origin")? == "git@git.example:team/demo.git"
+        assert result.get("bare_path")? == "/my \"projects\"/git.example/team/demo/.bare"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert main()? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Path already exists\n"
+    }
+}
+
+test "git-new rejects unknown options" {
+    assert (try tools.args.parse<Options>(["-archive"])) is .Err(e) && e.code == 2
+    assert (try tools.args.parse<Options>(["--json", "-archive"])) is .Err(e) && e.code == 2
 }

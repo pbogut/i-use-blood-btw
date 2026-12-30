@@ -58,12 +58,19 @@ priv fn display(arg: str) -> str {
 
 pub fn git(cwd: str, move args: Vec<str>) -> u8
     needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    run_git(cwd, move args, false)?
+}
+
+pub fn run_git(cwd: str, move args: Vec<str>, quiet: bool) -> u8
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let command = std.sys.command("git")
     command.cwd = cwd.clone()
-    command.stdout = .Inherit
+    command.stdout = if quiet { .Null } else { .Inherit }
     command.stderr = .Inherit
-    let words = std.text.join(args.map { arg => display(arg) }, " ")
-    std.sys.Stdio.write_out("Running: git $words\n")?
+    if !quiet {
+        let words = std.text.join(args.map { arg => display(arg) }, " ")
+        std.sys.Stdio.write_out("Running: git $words\n")?
+    }
     command.args = move args
     match std.sys.Process.run_status(command)?.status {
         .Code { code } => code,
