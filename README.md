@@ -4,7 +4,7 @@ Linux command-line tools ported from [i-use-rust-btw](https://github.com/pbogut/
 
 ## Build and test
 
-Use [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
+Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27),
 Clang 16 or newer and GNU Make. Building `razer-battery` also requires the
 HIDAPI hidraw library (`hidapi` on Arch, `libhidapi-dev` on Debian). The
 first build fetches Blood's MessagePack package at the revision in `package.lock`.
