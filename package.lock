@@ -4,9 +4,9 @@ Lock {
       name: "msgpack"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.27"
-      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
-      hash: "blake3:e7cf5505c7f278c86195a36194fa0b154b1feae6491037d9a102816df3200095"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:bb266b1992e87ac798a62527a8ca8928eac2646eecb148a0f3804e75077aa644"
       path: "pkg/msgpack"
     }
   ]

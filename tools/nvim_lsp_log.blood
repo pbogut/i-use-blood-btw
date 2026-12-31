@@ -40,7 +40,7 @@ priv fn print_lines(mut pending: std.bytes.Bytes, server: Option<str>, initial: 
     pending.consume(end)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc }
     fails { std.sys.IoError, std.Malformed } {
     let opts = tools.args.parse<Options>(std.os.args()) catch { usage => return cli.report(usage) }
     let home = std.sys.Env.var("HOME") ?? "."
